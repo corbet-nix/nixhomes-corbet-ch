@@ -68,8 +68,7 @@ A complete placeholder set with two hosts is [`examples/values.nix`](examples/va
 | consumer | a host user, a container or a virtual machine. It names what it gets, by the tag it knows it under: a home, a directory of a home, a view of a home, or an app-data volume. |
 
 A home with nothing delivered into it is allowed: it is then simply the place its consumer writes to. A
-virtual machine that must not see anyone's files gets a home of its own for its use case rather than a
-directory beside its disk.
+virtual machine that must not see anyone's files gets a home of its own for its use case.
 
 ## Facts
 
