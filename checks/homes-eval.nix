@@ -99,6 +99,14 @@ let
       "/tank/apps/data/win"
     ] "declared rights: homes by kind, share directories, volumes")
 
+    # an old name of a volume: a link beside it, on every host that has the volume
+    (eq server.aliases [ { name = "lin"; path = "/tank/apps/data/lin"; target = "linux"; } ] "an alias is a link to its volume")
+    (eq laptop.aliases [ { name = "lin"; path = "/tank/apps/data/lin"; target = "linux"; } ] "the same alias on the laptop")
+    (expect (!(server.catalog ? "tank/apps/data/lin")) "an alias is no dataset")
+    (expect (broken (f: f // { os = f.os // { linux.aliases = [ "win" ]; }; }) != [ ]) "an alias that is a volume is reported")
+    (expect (broken (f: f // { os = f.os // { mac = f.os.mac // { aliases = [ "lin" ]; }; }; }) != [ ]) "an alias of two volumes is reported")
+    (expect (broken (f: f // { os = f.os // { linux.aliases = [ "Lin" ]; }; }) != [ ]) "an alias with a capital is reported")
+
     # a new operating system needs nothing but a system row
     (let l = homes.layout (withSystem "ci/hurd" { os = "hurd"; kind = "use"; hosts = [ "server" ]; } facts) "server"; in
       expect (l.errors == [ ] && l.homes ? "ci/hurd" && l.appData ? hurd && piecesOf l "ci/hurd") "a new OS: one row gives a home, a volume and a consumer")

@@ -28,7 +28,8 @@
 #                         dirs ? { <tag> = { mode; }; }; }         use: shares as directories of its own home, each a drive of that tag
 #   kinds.<kind>      = { rights ? null; }                         { owner; group; mode; } of the top directory of every home of that kind
 #   os.<os>           = { appData ? <os>; properties ? { };        optional: the volume's name and properties,
-#                         letters ? { <tag> = <letter>; }; }       and the drive letters where the OS has them
+#                         letters ? { <tag> = <letter>; };         the drive letters where the OS has them,
+#                         aliases ? [ <name> ]; }                  and old names of the volume, kept as links to it (for people and old paths)
 #   appDataRights     = { owner; group; mode; } or null            the top directory of every app-data volume
 #   categories.<name> = { source; home; scope; ... }               content delivered into homes: `source` (a path), `home` (the leaf below the
 #                                                                  user's home), `scope` (a tag); other fields pass through to the renderer
@@ -36,7 +37,7 @@
 #   seatView          = <name>                                     the view every seat gets
 #   extraHomes.<name> = { hosts = [ ]; reason; properties ? { }; rights ? null; }   a home that belongs to no system (a category's source)
 #
-# Derived per host: `homes`, `appData`, `drives.<system>.<tag>` (host/container: `home`; seat: `home` (the view), `<volume>`, `state`; use:
+# Derived per host: `homes`, `appData`, `aliases` (a link `<appData>/<alias>` -> `<volume>` per declared alias), `drives.<system>.<tag>` (host/container: `home`; seat: `home` (the view), `<volume>`, `state`; use:
 # `state` and its `dirs`), `catalog` (nixfs rows), `rights` and `errors` (empty when the facts follow the rule).
 #
 # A name with a slash (`dev-0/win`, `shared/desktop`) is a nested home; its parents are added to the catalog as plain datasets.
@@ -119,6 +120,7 @@ let
         value = {
           properties = (facts.os.${volumeOs vol} or { }).properties or { };
           rights = facts.appDataRights or null;
+          aliases = (facts.os.${volumeOs vol} or { }).aliases or [ ];
         };
       }) volumes);
       homes =
@@ -185,7 +187,11 @@ let
         ++ (if length hostSystems > 1 then [ "host ${host} carries more than one host system: ${concatStringsSep ", " hostSystems}" ] else [ ])
         ++ concatMap (n: if ((facts.extraHomes.${n}.reason or "") == "") then [ "extra home '${n}': an exception needs its reason" ] else [ ])
           (attrNames (filterAttrs (_: on) (facts.extraHomes or { })))
-        ++ concatMap (n: if hasAttr n systems then [ "extra home '${n}' is also a system" ] else [ ]) (attrNames (facts.extraHomes or { }));
+        ++ concatMap (n: if hasAttr n systems then [ "extra home '${n}' is also a system" ] else [ ]) (attrNames (facts.extraHomes or { }))
+        # an alias is an old name of a volume: it may not be a volume itself, nor the alias of two volumes
+        ++ (let all = concatMap (vol: (facts.os.${volumeOs vol} or { }).aliases or [ ]) volumes; in
+          map (a: "alias '${a}' is also a volume on ${host}") (filter (a: elem a volumes) all)
+          ++ map (a: "alias '${a}' names two volumes") (unique (filter (a: length (filter (x: x == a) all) > 1) all)));
     };
 
   resolve =
@@ -305,13 +311,17 @@ let
       # the systems on this host, with their operating system and kind
       systems = mapAttrs' (n: s: { name = n; value = { os = s.os or null; kind = v.kindOf s; volume = if v.appData == { } then null else (v.facts.os.${s.os or ""} or { }).appData or (s.os or null); }; }) v.systems;
 
-      appData = mapAttrs' (n: _: {
+      appData = mapAttrs' (n: a: {
         name = n;
         value = {
           dataset = appDataDataset n;
           path = appDataPath n;
+          aliases = a.aliases;
         };
       }) v.appData;
+
+      # the old names of the volumes, kept as links beside them: `path` is the link, `target` the volume's name (a relative link in the same parent)
+      aliases = concatMap (n: map (a: { name = a; path = appDataPath a; target = n; }) v.appData.${n}.aliases) (attrNames v.appData);
 
       inherit drives;
 
@@ -351,6 +361,7 @@ let
         ++ map (n: "name '${n}' is not lowercase") (filter (n: match ".*[A-Z].*" n != null) (
           homeNames
           ++ attrNames v.appData
+          ++ concatMap (n: v.appData.${n}.aliases) (attrNames v.appData)
           ++ attrNames v.categories
           ++ concatMap (n: attrNames v.homes.${n}.dirs ++ (v.homes.${n}.scopes.${v.host} or [ ])) homeNames
           ++ concatMap (c: [ c ] ++ attrNames (v.consumers.${c}.drives or { })

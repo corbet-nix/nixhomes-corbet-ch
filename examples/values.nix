@@ -46,6 +46,8 @@ in
 
   # only what differs from the default: drive letters where the OS has them, a volume's own properties
   os = {
+    # an old name of the Linux volume, kept as a link to it
+    linux.aliases = [ "lin" ];
     win.letters = { home = "h"; win = "w"; };
     mac.properties.recordsize = "1M";
   };

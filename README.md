@@ -42,6 +42,7 @@ Exceptions are values that say so, and the check refuses anything else:
 | `systems.<name>.delivered.<host> = reason` | a host or container whose owner's files reach it by other means on that host |
 | `os.<os>.appData = "<name>"` | a volume named other than its operating system |
 | `os.<os>.letters`, `os.<os>.properties` | drive letters where the OS has them; the volume's dataset properties |
+| `os.<os>.aliases` | old names of the volume, kept as links beside it (`<appData>/<alias>` -> `<volume>`) for people and old paths |
 
 ## Use
 
@@ -97,7 +98,8 @@ field list is in the header of [`lib/homes.nix`](lib/homes.nix).
 |---|---|
 | `systems.<name>` | its operating system, its kind on this host, the name of its volume |
 | `homes.<name>` | dataset, path, mount point, user directory, scopes, the delivered categories, Documents, rights, directories, the consumers that use it, the system it belongs to |
-| `appData.<name>` | dataset and path of every volume on this host |
+| `appData.<name>` | dataset, path and aliases of every volume on this host |
+| `aliases` | one link per old volume name: `path` (the link), `target` (the volume's name, a relative link) |
 | `drives.<system>.<tag>` | `kind` (`dir` or `view`), `letter`, `path` and what it came from |
 | `catalog` | the tree root, every home, the plain parents of nested homes (`ci` for `ci/win`), the datasets nested in a home, the volumes |
 | `rights` | owner, group and mode of every home, share directory and volume that has them |
