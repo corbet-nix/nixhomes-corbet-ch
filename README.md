@@ -6,8 +6,7 @@ only; no module, no package): a consumer passes its own facts and a host name an
 dataset row and drive that host needs, plus a list of errors when the facts contradict each other.
 
 The principle it encodes: what a machine gets depends on its use case. A host user, a container or a
-virtual machine gets an existing home, a view of one, a directory of one, or a home of its own, and never
-a folder beside its disk.
+virtual machine gets an existing home, a view of one, a directory of one, or a home of its own.
 
 ## Use
 
