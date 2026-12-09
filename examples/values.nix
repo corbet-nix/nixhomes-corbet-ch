@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Placeholder facts for lib/homes.nix: one storage host with a container seat and two virtual machines, and a laptop that carries one of the
-# same homes on its own pool. Nothing here is real; every name, path and property is invented for the check (checks/homes-eval.nix).
+# Placeholder facts for lib/homes.nix: a storage host with a desktop container, two seat virtual machines and two build machines, and a
+# laptop that carries the same desktop as its own bare-metal system. Nothing here is real; every name, path and property is invented for the
+# check (checks/homes-eval.nix).
 let
   user = "alice";
-  builder = {
-    owner = "builder";
-    group = "builder";
-  };
 in
 {
   hosts = {
@@ -35,29 +32,43 @@ in
     chat = { source = "/tank/apps/chat/seat"; home = "chat"; scope = "seat"; mount = "zfs"; };
   };
 
-  # the per-OS app-data volumes: what applications dump into "Documents"
-  appData = {
-    linux = { hosts = [ "server" "laptop" ]; rights = { owner = user; group = user; mode = "2750"; }; };
-    win = { hosts = [ "server" "laptop" ]; };
-    mac = { hosts = [ "server" ]; properties.recordsize = "1M"; };
+  # what a seat sees of the host system's home: the same home with these paths hidden
+  views.guest = { hidden = [ ".ssh" ".gnupg" ]; };
+  seatView = "guest";
+
+  # the owner and mode of a home's top directory, by the kind of its system
+  kinds = {
+    host.rights = { owner = "root"; group = "root"; mode = "0755"; };
+    container.rights = { owner = "root"; group = "root"; mode = "0755"; };
+    seat.rights = { owner = user; group = user; mode = "0750"; };
+    use.rights = { owner = "builder"; group = "builder"; mode = "0750"; };
   };
 
-  views.guest = { hidden = [ ".ssh" ".gnupg" ]; };
+  # only what differs from the default: drive letters where the OS has them, a volume's own properties
+  os = {
+    win.letters = { home = "h"; win = "w"; };
+    mac.properties.recordsize = "1M";
+  };
+  appDataRights = { owner = user; group = user; mode = "2750"; };
 
-  homes = {
+  # ONE row per system; homes, app-data volumes and drives follow from the rule
+  systems = {
     # the storage host's own /home: categories of two scopes
     host = {
+      os = "linux";
+      kind = "host";
       hosts = [ "server" ];
       scopes.server = [ "common" "server" ];
-      documents = "linux";
       at.server = "/home";
       inherit user;
     };
-    # the desktop container's /home, carried by the laptop too (its own dataset there, delivered by other means)
+    # the desktop: a container on the server, the bare-metal system of the laptop (its files reach it by other means there)
     seat = {
+      os = "linux";
+      kind = { server = "container"; laptop = "host"; };
       hosts = [ "server" "laptop" ];
       scopes.server = [ "common" "seat" ];
-      documents = "linux";
+      delivered.laptop = "synchronised from the server by other means";
       at.laptop = "/home";
       inherit user;
       # nested datasets of this home on the server only (the laptop's pool is laid out by other means)
@@ -66,40 +77,26 @@ in
         "work/scratch" = { properties.sync = "disabled"; };
       };
     };
-    # host-side state of the macOS virtual machine: nothing delivered
-    mac.hosts = [ "server" ];
-    # a home that is only a category source (nested: its parent `shared` is a plain dataset)
-    "shared/desktop".hosts = [ "server" "laptop" ];
-    # a build machine's home: filled with two directories, none of the owner's files
-    build = {
+    # two seats: a person's desktops in virtual machines, on whichever host runs them
+    win = { os = "win"; kind = "seat"; hosts = [ "server" "laptop" ]; };
+    mac = { os = "mac"; kind = "seat"; hosts = [ "server" ]; };
+    # use-case machines: none of the owner's files; the Windows one has its two shares as directories of its own home
+    "ci/win" = {
+      os = "win";
+      kind = "use";
       hosts = [ "server" ];
-      rights = builder // { mode = "0750"; };
       dirs = {
-        home = builder // { mode = "0750"; };
-        win = builder // { mode = "0770"; };
+        home.mode = "0750";
+        win.mode = "0770";
       };
     };
+    # a new operating system: this row is all it takes
+    "ci/bsd" = { os = "bsd"; kind = "use"; hosts = [ "server" ]; };
   };
 
-  consumers = {
-    host-user = { hosts = [ "server" ]; kind = "user"; drives.home = { home = "host"; }; };
-    seat = { hosts = [ "server" ]; kind = "container"; drives.home = { home = "seat"; }; };
-    windows = {
-      hosts = [ "server" "laptop" ];
-      kind = "vm";
-      drives = {
-        # a value keyed by host picks per host: on the server the guest sees the host user's home, on the laptop the seat home
-        home = { home = { server = "host"; laptop = "seat"; }; view = "guest"; letter = "h"; };
-        win = { appData = "win"; letter = "w"; };
-      };
-    };
-    windows-build = {
-      hosts = [ "server" ];
-      kind = "vm";
-      drives = {
-        home = { home = "build"; dir = "home"; letter = "h"; };
-        win = { home = "build"; dir = "win"; letter = "w"; };
-      };
-    };
+  # a home that belongs to no system: stated, with its reason
+  extraHomes."shared/desktop" = {
+    hosts = [ "server" "laptop" ];
+    reason = "the desktop category's source, shared by the seats";
   };
 }

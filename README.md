@@ -1,16 +1,49 @@
 # nixhomes
 
-`lib.homes` declares user homes as data. A home is a dataset under one tree root, what is delivered into
-it, the consumers that see it and the rights of its top directories. The library is pure Nix (builtins
-only; no module, no package): a consumer passes its own facts and a host name and receives every path,
-dataset row and drive that host needs, plus a list of errors when the facts contradict each other.
+`lib.homes` derives user homes from one rule. You declare one row per system (its name, operating
+system, kind and the hosts it lives on). The library derives everything else, the same way for every
+operating system: the home datasets, the app-data volumes, the drives each system is given, the
+dataset rows for a dataset plane, the rights of every top directory, and a list of errors when the
+facts break the rule. It is pure Nix (builtins only; no module, no package).
 
-The principle it encodes: what a machine gets depends on its use case. A host user, a container or a
-virtual machine gets an existing home, a view of one, a directory of one, or a home of its own.
+## The rule: what every system gets
+
+A system is anything that has a user's session: a bare-metal host, a container, a seat virtual
+machine (a person's desktop) or a use-case virtual machine (a build or test clone).
+
+| Piece | Host / container | Seat VM | Use-case VM |
+|---|---|---|---|
+| 1. its own home `<pool>/homes/<name>`: small, settings and state | yes; mounted as the user's home | yes; the machine's host-side state | yes; the machine's host-side state, and its shares as directories when it has any |
+| 2. the owner's files | the content categories of its scopes, at `~/<category>` | a view of the host system's home (chosen paths hidden) | never |
+| 3. the app-data volume of its OS `<pool>/apps/data/<os>` | as its Documents | as a drive | never (it holds the owner's documents) |
+| rights of its home's top directory | by kind (`kinds.host`, `kinds.container`) | by kind (`kinds.seat`) | by kind (`kinds.use`) |
+
+The volume of an operating system exists on a host as soon as one system of that OS is declared there.
+
+## How to add a system
+
+One row, nothing else:
+
+```nix
+systems."ci/bsd" = { os = "bsd"; kind = "use"; hosts = [ "server" ]; };
+```
+
+That row gives the home `tank/homes/ci/bsd`, its parent `tank/homes/ci`, the volume
+`tank/apps/data/bsd` (a new operating system needs no other entry), a consumer `ci/bsd` with its
+`state` drive, and the rights of `kinds.use`. A seat row (`kind = "seat"`) gets the same three
+drives on every OS: `home` (the view), `<os>` (the volume) and `state` (its own home).
+
+Exceptions are values that say so, and the check refuses anything else:
+
+| Exception | When |
+|---|---|
+| `extraHomes.<name> = { hosts; reason; }` | a home that belongs to no system, such as a category's source |
+| `systems.<name>.dirs.<tag>.mode` | a use-case machine whose shares are directories of its own home (each becomes a drive `<tag>`) |
+| `systems.<name>.delivered.<host> = reason` | a host or container whose owner's files reach it by other means on that host |
+| `os.<os>.appData = "<name>"` | a volume named other than its operating system |
+| `os.<os>.letters`, `os.<os>.properties` | drive letters where the OS has them; the volume's dataset properties |
 
 ## Use
-
-Add the flake as an input and resolve your facts per host:
 
 ```nix
 inputs.nixhomes.url = "git+https://git.corbet.ch/corbet-nix/nixhomes-corbet-ch.git";
@@ -25,19 +58,18 @@ A minimal set of facts (placeholder values):
 {
   hosts.server = { pool = "tank"; properties = { acltype = "posixacl"; casesensitivity = "sensitive"; }; };
   categories.music = { source = "/cold/music"; home = "music"; scope = "common"; };
-  appData.win = { hosts = [ "server" ]; };
-  views.vm = { hidden = [ ".ssh" ".gnupg" ]; };
-  homes = {
-    seat = { hosts = [ "server" ]; scopes.server = [ "common" ]; at.server = "/home"; user = "alice"; };
-    "ci/win" = {
-      hosts = [ "server" ];
-      rights = { owner = "builder"; group = "builder"; mode = "0750"; };
-      dirs.home = { owner = "builder"; group = "builder"; mode = "0750"; };
-    };
+  views.guest = { hidden = [ ".ssh" ".gnupg" ]; };
+  seatView = "guest";
+  kinds = {
+    host.rights = { owner = "root"; group = "root"; mode = "0755"; };
+    seat.rights = { owner = "alice"; group = "alice"; mode = "0750"; };
+    use.rights = { owner = "builder"; group = "builder"; mode = "0750"; };
   };
-  consumers = {
-    windows = { hosts = [ "server" ]; kind = "vm"; drives = { home = { home = "seat"; view = "vm"; letter = "h"; }; win = { appData = "win"; letter = "w"; }; }; };
-    windows-ci = { hosts = [ "server" ]; kind = "vm"; drives.home = { home = "ci/win"; dir = "home"; letter = "h"; }; };
+  os.win.letters = { home = "h"; win = "w"; };
+  systems = {
+    host = { os = "linux"; kind = "host"; hosts = [ "server" ]; scopes.server = [ "common" ]; at.server = "/home"; user = "alice"; };
+    win = { os = "win"; kind = "seat"; hosts = [ "server" ]; };
+    "ci/win" = { os = "win"; kind = "use"; hosts = [ "server" ]; dirs = { home.mode = "0750"; win.mode = "0770"; }; };
   };
 }
 ```
@@ -45,60 +77,37 @@ A minimal set of facts (placeholder values):
 What the host then reads:
 
 ```nix
-homes.errors                        # [ ] when the facts are consistent
-homes.homes.seat.path               # "/tank/homes/seat"
-homes.homes.seat.categories         # the categories delivered into ~/<leaf>
-homes.drives.windows.win.path       # "/tank/apps/data/win"
-homes.drives.windows-ci.home.path   # "/tank/homes/ci/win/home"
+homes.errors                        # [ ] when the facts follow the rule
+homes.homes.host.path               # "/tank/homes/host"
+homes.homes.host.categories         # the categories delivered into ~/<leaf>
+homes.drives.win.home.path          # "/home/alice" (the view of the host system's home, letter h)
+homes.drives.win.win.path           # "/tank/apps/data/win" (letter w)
+homes.drives.win.state.path         # "/tank/homes/win"
+homes.drives."ci/win".home.path     # "/tank/homes/ci/win/home"
 homes.catalog                       # dataset rows (name -> { properties }) for a dataset plane
 homes.rights                        # owner, group and mode of every declared top directory
 ```
 
-A complete placeholder set with two hosts is [`examples/values.nix`](examples/values.nix).
-
-## The model
-
-| Piece | What it is |
-|---|---|
-| home | one dataset `<pool>/<root>/<name>` (root `homes` by default), named after the system or the use it serves. It holds as little of value as possible. |
-| category | content that lives elsewhere (a media tree, a shared desktop, a project tree) and is delivered into a home at `~/<leaf>`. A home takes the categories whose `scope` it lists for that host. |
-| app-data volume | `<pool>/apps/data/<name>`, one per operating system and machine: where applications put their default "Documents". A home names the one its seat uses. |
-| view | the same home seen with chosen paths hidden (private keys, logins). The library records which view a consumer gets; the hiding itself is the consumer's mechanism. |
-| directory | a home may be filled with named directories, each with its own owner and mode, when its use needs them. |
-| consumer | a host user, a container or a virtual machine. It names what it gets, by the tag it knows it under: a home, a directory of a home, a view of a home, or an app-data volume. |
-
-A home with nothing delivered into it is allowed: it is then simply the place its consumer writes to. A
-virtual machine that must not see anyone's files gets a home of its own for its use case.
-
-## Facts
-
-The full field list is in the header of [`lib/homes.nix`](lib/homes.nix); a complete placeholder set is
-[`examples/values.nix`](examples/values.nix).
-
-| Field | Meaning |
-|---|---|
-| `hosts.<host>` | the pool, the tree root and its dataset properties |
-| `categories.<name>` | `source`, `home` (the leaf under the user's home), `scope`; other fields pass through to the renderer |
-| `appData.<name>` | the hosts that carry the volume, its own properties and the rights of its top directory |
-| `views.<name>` | opaque to the library |
-| `homes.<name>` | `hosts`, `scopes.<host>`, `documents`, `at.<host>`, `user`, `datasets.<host>`, `properties`, `rights`, `dirs` |
-| `consumers.<name>` | `hosts`, `kind`, `drives.<tag>`; a `home` or `appData` value keyed by host picks per host |
+A complete placeholder set with two hosts is [`examples/values.nix`](examples/values.nix); the full
+field list is in the header of [`lib/homes.nix`](lib/homes.nix).
 
 ## What it derives
 
 | Output | Content |
 |---|---|
-| `homes.<name>` | dataset, path, mount point, user directory, scopes, the delivered categories, the Documents volume, rights, directories, the consumers that use it |
-| `appData.<name>` | dataset and path |
-| `drives.<consumer>.<tag>` | `kind` (`dir` or `view`), `letter`, `path` and what it came from |
-| `catalog` | the tree root, every home, the plain parents of nested homes (`shared` for `shared/desktop`), the datasets nested in a home, the app-data volumes |
-| `rights` | owner, group and mode of every home, directory and app-data volume that declares them |
-| `errors` | facts that name something absent (a home, a directory, a view, a volume, a scope that delivers nothing), and any name that is not lowercase (homes, volumes, categories, directories, scopes, consumers, tags, letters) |
+| `systems.<name>` | its operating system, its kind on this host, the name of its volume |
+| `homes.<name>` | dataset, path, mount point, user directory, scopes, the delivered categories, Documents, rights, directories, the consumers that use it, the system it belongs to |
+| `appData.<name>` | dataset and path of every volume on this host |
+| `drives.<system>.<tag>` | `kind` (`dir` or `view`), `letter`, `path` and what it came from |
+| `catalog` | the tree root, every home, the plain parents of nested homes (`ci` for `ci/win`), the datasets nested in a home, the volumes |
+| `rights` | owner, group and mode of every home, share directory and volume that has them |
+| `errors` | hand-written homes, volumes or consumers; a system without an OS or with an unknown kind; a host or container that gets none of the owner's files; a seat with share directories or without a host system to view; an exception without its reason; a name that is not lowercase; a fact that names something absent |
 
 ## Checks
 
-[`checks/homes-eval.nix`](checks/homes-eval.nix) resolves the placeholder facts on two hosts, asserts each derived value, and feeds
-one broken fact at a time to prove it is reported.
+[`checks/homes-eval.nix`](checks/homes-eval.nix) resolves the placeholder facts on two hosts and
+asserts that every system has its three pieces, that nothing exists the rule did not produce, that a
+new operating system needs only a row, and that every fact breaking the rule is reported.
 
 ## Licence
 

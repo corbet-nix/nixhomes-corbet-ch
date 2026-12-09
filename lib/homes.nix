@@ -1,41 +1,47 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# lib/homes.nix — user homes as data: which home datasets a host carries, what is delivered into each one, and which consumer sees what.
+# lib/homes.nix — user homes as data, derived by ONE rule from one row per system.
 #
-# THE RULE: a home is one dataset `<pool>/<root>/<name>` (root defaults to `homes`), named after the system or the use it serves. It holds as
-# little of value as possible: the files that matter are DELIVERED into it (content categories mounted at `~/<category>`, a per-OS app-data
-# volume as the seat's Documents) or reached through a VIEW of it (the same home with chosen paths hidden). A home with nothing delivered is
-# allowed: it is then simply the place its consumer writes to. Consumers (a host user, a container, a virtual machine) name the homes they get;
-# every path, dataset declaration and drive they need is derived here, so no consumer writes a home path a second time.
+# THE RULE. A system is anything that has a user's session: a bare-metal host, a container, a seat virtual machine (a person's desktop) or a
+# use-case virtual machine (a build or test clone). Every system, whatever its operating system, gets the same three pieces, and nothing else
+# is declared by hand:
+#   1. its own home: the dataset `<pool>/<root>/<name>` (root defaults to `homes`), small, for its settings and state; owner and mode come from
+#      its kind;
+#   2. the owner's files: a host or a container gets the content categories of its scopes mounted at `~/<category>`; a seat gets a VIEW of the
+#      host system's home (that home with chosen paths hidden); a use-case machine gets none of them, ever;
+#   3. the app-data volume of its operating system, `<pool>/<appData>/<os>`: it exists on a host as soon as one system of that OS is declared
+#      there; a host or a container uses it as Documents, a seat gets it as a drive; a use-case machine does not get it (it is the owner's).
+# A new operating system needs nothing but a system row. Exceptions are values that say so: a home that belongs to no system
+# (`extraHomes`, with its reason), a use-case machine's shares as directories of its own home (`dirs`), owner's files delivered by other
+# means on one host (`delivered`), a volume named other than its OS (`os.<os>.appData`).
 #
 # Facts (the consumer's private data; the same shape as in examples/values.nix):
 #   hosts.<host>      = { pool; root ? "homes";                    the pool the host's homes are in, and the tree below it
 #                         appData ? "apps/data";                   where the per-OS app-data volumes sit on that pool
 #                         properties ? { }; }                      the tree root's dataset properties (nixfs catalog shape)
-#   categories.<name> = { source; home; scope; ... }               content delivered into homes: `source` (a path), `home` (the leaf below the
-#                                                                  user's home), `scope` (a tag); other fields pass through to the renderer
-#   appData.<name>    = { hosts = [ ]; properties ? { };           a per-OS app-data volume `<pool>/<appData>/<name>` on every host it lists
-#                         rights ? null; }                         { owner; group; mode; } of its top directory, or null
-#   views.<name>      = { ... }                                    a view of a home (opaque here: the hiding is the consumer's mechanism)
-#   homes.<name>      = { hosts = [ ];                             the hosts that carry the dataset
-#                         scopes ? { <host> = [ <tag> ... ]; };    the category scopes delivered into it, per host ([] or absent: nothing)
-#                         documents ? null;                        the app-data volume its seat uses as Documents (a name of `appData`)
+#   systems.<name>    = { os; kind; hosts = [ ];                   kind: "host" | "container" | "seat" | "use"; a kind may be keyed by host
+#                         scopes ? { <host> = [ <tag> ... ]; };    host and container: the category scopes delivered into the home
+#                         delivered ? { <host> = <reason>; };      host and container: the owner's files reach it by other means there
 #                         at ? { <host> = "/home"; };              where the home is mounted for its user, when that is not its dataset path
 #                         user ? null;                             the user directory inside the home (its user's $HOME = <at>/<user>)
 #                         datasets ? { <host> = { <relative> = <row>; }; }; datasets nested in the home on that host (catalog rows)
 #                         properties ? { };                        the home dataset's own properties
-#                         rights ? null;                           { owner; group; mode; } of the home's top directory, or null (left alone)
-#                         dirs ? { <relative> = <rights>; }; }     directories the home is filled with, each { owner; group; mode; }
-#   consumers.<name>  = { hosts = [ ]; kind;                       "user" | "container" | "vm"
-#                         drives ? { <tag> = <source>; }; }        what the consumer is given, by the tag it knows it under
-#     <source>        = { home = <name>; dir ? null; letter ? null; }   the home itself, or one of its `dirs`
-#                     | { home = <name>; view = <name>; letter ? null; } a view of the home's user directory
-#                     | { appData = <name>; letter ? null; }            an app-data volume
-#     A `home` or `appData` value may be an attribute set keyed by host instead of a name: the same consumer on two hosts then gets each
-#     host's own home (a virtual machine that runs on a server and on a laptop sees the home of the machine it runs on).
+#                         dirs ? { <tag> = { mode; }; }; }         use: shares as directories of its own home, each a drive of that tag
+#   kinds.<kind>      = { rights ? null; }                         { owner; group; mode; } of the top directory of every home of that kind
+#   os.<os>           = { appData ? <os>; properties ? { };        optional: the volume's name and properties,
+#                         letters ? { <tag> = <letter>; }; }       and the drive letters where the OS has them
+#   appDataRights     = { owner; group; mode; } or null            the top directory of every app-data volume
+#   categories.<name> = { source; home; scope; ... }               content delivered into homes: `source` (a path), `home` (the leaf below the
+#                                                                  user's home), `scope` (a tag); other fields pass through to the renderer
+#   views.<name>      = { ... }                                    a view of a home (opaque here: the hiding is the consumer's mechanism)
+#   seatView          = <name>                                     the view every seat gets
+#   extraHomes.<name> = { hosts = [ ]; reason; properties ? { }; rights ? null; }   a home that belongs to no system (a category's source)
 #
-# A name with a slash (`shared/desktop`) is a nested home; its parents are added to the catalog as plain datasets.
-# Names are lowercase throughout (homes, directories, tags, scopes, letters): file systems and guests disagree on case sensitivity, so a name
-# that differs only in case from another must never be possible.
+# Derived per host: `homes`, `appData`, `drives.<system>.<tag>` (host/container: `home`; seat: `home` (the view), `<volume>`, `state`; use:
+# `state` and its `dirs`), `catalog` (nixfs rows), `rights` and `errors` (empty when the facts follow the rule).
+#
+# A name with a slash (`dev-0/win`, `shared/desktop`) is a nested home; its parents are added to the catalog as plain datasets.
+# Names are lowercase throughout (systems, homes, volumes, directories, tags, scopes, letters): file systems and guests disagree on case
+# sensitivity, so a name that differs only in case from another must never be possible.
 { }:
 let
   inherit (builtins)
@@ -77,39 +83,109 @@ let
     dirs = { };
   };
 
+  kindsKnown = [ "host" "container" "seat" "use" ];
+  unique = l: builtins.foldl' (acc: x: if elem x acc then acc else acc ++ [ x ]) [ ] l;
+
   forHost =
     facts: host:
     let
       h =
         facts.hosts.${host} or (throw "homes: no host '${host}' in the facts (hosts: ${concatStringsSep ", " (attrNames (facts.hosts or { }))})");
       on = r: elem host (r.hosts or [ ]);
+      systems = filterAttrs (_: on) (facts.systems or { });
+      kindOf = s: if isAttrs (s.kind or null) then s.kind.${host} or null else s.kind or null;
+      osOf = s: facts.os.${s.os or ""} or { };
+      volumeOf = s: (osOf s).appData or (s.os or "");
+      letterOf = s: tag: ((osOf s).letters or { }).${tag} or null;
+      rightsOf = s: (facts.kinds.${kindOf s} or { }).rights or null;
+      # the host system's home: what a seat sees through its view (exactly one host system per host carries one)
+      hostSystems = filter (n: kindOf systems.${n} == "host") (attrNames systems);
+      ownerHome = if hostSystems == [ ] then null else builtins.head hostSystems;
+      seatView = facts.seatView or null;
+      volumes = unique (map (n: volumeOf systems.${n}) (attrNames systems));
+      volumeOs = vol: builtins.head (filter (o: (facts.os.${o} or { }).appData or o == vol) (map (n: systems.${n}.os or "") (attrNames systems)));
+      ownsFiles = k: k == "host" || k == "container";
     in
     {
-      inherit host;
+      inherit host facts systems kindOf hostSystems;
       pool = h.pool;
       root = h.root or "homes";
       appDataRoot = h.appData or "apps/data";
       rootProperties = h.properties or { };
       categories = facts.categories or { };
       views = facts.views or { };
-      appData = filterAttrs (_: on) (facts.appData or { });
-      homes = mapAttrs' (n: v: {
-        name = n;
-        value = homeDefaults // v;
-      }) (filterAttrs (_: on) (facts.homes or { }));
-      # a consumer's drives with every per-host value picked for this host
-      consumers = mapAttrs' (n: c: {
-        name = n;
-        value = c // {
-          drives = mapAttrs' (t: s: {
-            name = t;
-            value = mapAttrs' (k: x: {
-              name = k;
-              value = if (k == "home" || k == "appData") && isAttrs x then x.${host} or (throw "homes: consumer '${n}' drive '${t}' names no ${k} for ${host}") else x;
-            }) s;
-          }) (c.drives or { });
+      appData = listToAttrs (map (vol: {
+        name = vol;
+        value = {
+          properties = (facts.os.${volumeOs vol} or { }).properties or { };
+          rights = facts.appDataRights or null;
         };
-      }) (filterAttrs (_: on) (facts.consumers or { }));
+      }) volumes);
+      homes =
+        mapAttrs' (n: s: {
+          name = n;
+          value = homeDefaults // {
+            hosts = s.hosts;
+            scopes = if ownsFiles (kindOf s) then s.scopes or { } else { };
+            documents = if ownsFiles (kindOf s) then volumeOf s else null;
+            at = s.at or { };
+            user = s.user or null;
+            datasets = s.datasets or { };
+            properties = s.properties or { };
+            rights = rightsOf s;
+            dirs = if kindOf s == "use" then mapAttrs' (d: r: { name = d; value = (rightsOf s) // r; }) (s.dirs or { }) else { };
+          };
+        }) systems
+        // mapAttrs' (n: e: {
+          name = n;
+          value = homeDefaults // {
+            hosts = e.hosts;
+            properties = e.properties or { };
+            rights = e.rights or null;
+          };
+        }) (filterAttrs (_: on) (facts.extraHomes or { }));
+      # one consumer per system: its drives, by the rule of its kind
+      consumers = mapAttrs' (n: s: {
+        name = n;
+        value = {
+          hosts = s.hosts;
+          kind = kindOf s;
+          drives =
+            let
+              k = kindOf s;
+              vol = volumeOf s;
+            in
+            if ownsFiles k then
+              { home = { home = n; }; }
+            else if k == "seat" then
+              {
+                home = { home = ownerHome; view = seatView; letter = letterOf s "home"; };
+                ${vol} = { appData = vol; letter = letterOf s vol; };
+                state = { home = n; };
+              }
+            else if k == "use" then
+              { state = { home = n; }; } // mapAttrs' (d: _: { name = d; value = { home = n; dir = d; letter = letterOf s d; }; }) (s.dirs or { })
+            else
+              { };
+        };
+      }) systems;
+      # the rule itself, checked: what a fact may not say
+      ruleErrors =
+        map (k: "facts: `${k}` is derived from `systems`; declare a system (or an `extraHomes` exception) instead") (
+          filter (k: facts ? ${k}) [ "homes" "consumers" "appData" ]
+        )
+        ++ concatMap (n: let s = systems.${n}; k = kindOf s; in
+          (if !(s ? os) then [ "system '${n}': no os" ] else [ ])
+          ++ (if !(elem k kindsKnown) then [ "system '${n}': kind '${toString k}' on ${host} is not one of ${concatStringsSep ", " kindsKnown}" ] else [ ])
+          ++ (if k == "seat" && ownerHome == null then [ "system '${n}': a seat on ${host}, which has no host system whose home it could view" ] else [ ])
+          ++ (if k == "seat" && !(hasAttr (toString seatView) (facts.views or { })) then [ "system '${n}': seats need `seatView`, a declared view" ] else [ ])
+          ++ (if ownsFiles k && (s.scopes.${host} or [ ]) == [ ] && !((s.delivered or { }) ? ${host}) then [ "system '${n}': a ${k} on ${host} gets no owner's files (no scopes, no `delivered` reason)" ] else [ ])
+          ++ (if k != "use" && (s.dirs or { }) != { } then [ "system '${n}': only a use-case machine fills its home with share directories" ] else [ ])
+        ) (attrNames systems)
+        ++ (if length hostSystems > 1 then [ "host ${host} carries more than one host system: ${concatStringsSep ", " hostSystems}" ] else [ ])
+        ++ concatMap (n: if ((facts.extraHomes.${n}.reason or "") == "") then [ "extra home '${n}': an exception needs its reason" ] else [ ])
+          (attrNames (filterAttrs (_: on) (facts.extraHomes or { })))
+        ++ concatMap (n: if hasAttr n systems then [ "extra home '${n}' is also a system" ] else [ ]) (attrNames (facts.extraHomes or { }));
     };
 
   resolve =
@@ -221,8 +297,13 @@ let
             };
           }) hv.dirs;
           consumers = usersOf n;
+          # the system the home belongs to (null for an `extraHomes` exception)
+          system = if hasAttr n v.systems then { os = v.systems.${n}.os or null; kind = v.kindOf v.systems.${n}; } else null;
         };
       }) v.homes;
+
+      # the systems on this host, with their operating system and kind
+      systems = mapAttrs' (n: s: { name = n; value = { os = s.os or null; kind = v.kindOf s; volume = if v.appData == { } then null else (v.facts.os.${s.os or ""} or { }).appData or (s.os or null); }; }) v.systems;
 
       appData = mapAttrs' (n: _: {
         name = n;
@@ -266,7 +347,8 @@ let
       # what a fact names that does not exist or does not follow the rules; empty when the facts are consistent (drives throw with their own
       # message when resolved)
       errors =
-        map (n: "name '${n}' is not lowercase") (filter (n: match ".*[A-Z].*" n != null) (
+        v.ruleErrors
+        ++ map (n: "name '${n}' is not lowercase") (filter (n: match ".*[A-Z].*" n != null) (
           homeNames
           ++ attrNames v.appData
           ++ attrNames v.categories
@@ -290,7 +372,11 @@ let
           else if !(hasAttr (s.home or "") v.homes) then [ "consumer '${c}' drive '${t}': home '${s.home or "?"}' is not on ${v.host}" ]
           else if s ? view && !(hasAttr s.view v.views) then [ "consumer '${c}' drive '${t}': no view '${s.view}'" ]
           else if (s.dir or null) != null && !(hasAttr s.dir v.homes.${s.home}.dirs) then [ "consumer '${c}' drive '${t}': home '${s.home}' declares no directory '${s.dir}'" ]
-          else [ ]) (attrNames (v.consumers.${c}.drives or { }))) (attrNames v.consumers);
+          else [ ]) (attrNames (v.consumers.${c}.drives or { }))) (attrNames v.consumers)
+        # every consumer has a home of its own (a home or one of its directories as a drive; a view or an app-data volume does not count)
+        ++ map (c: "consumer '${c}' has no home of its own on ${v.host} (only views or app-data volumes)") (
+          filter (c: !(builtins.any (s: s ? home && !(s ? view)) (attrValues (v.consumers.${c}.drives or { })))) (attrNames v.consumers)
+        );
     };
 in
 {
