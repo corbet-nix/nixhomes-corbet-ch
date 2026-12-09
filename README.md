@@ -1,14 +1,61 @@
 # nixhomes
 
-`lib.homes` declares user homes as data. It is a pure library (no module, no package): a consumer passes
-its own facts and a host name and receives every path, dataset declaration and drive that host needs.
+`lib.homes` declares user homes as data. A home is a dataset under one tree root, what is delivered into
+it, the consumers that see it and the rights of its top directories. The library is pure Nix (builtins
+only; no module, no package): a consumer passes its own facts and a host name and receives every path,
+dataset row and drive that host needs, plus a list of errors when the facts contradict each other.
+
+The principle it encodes: what a machine gets depends on its use case. A host user, a container or a
+virtual machine gets an existing home, a view of one, a directory of one, or a home of its own, and never
+a folder beside its disk.
+
+## Use
+
+Add the flake as an input and resolve your facts per host:
 
 ```nix
-homes = nixhomes.lib.homes.layout (import ./homes-values.nix) "server";
-homes.homes.seat.path            # "/tank/homes/seat"
-homes.drives.windows.win.path    # "/tank/apps/data/win"
-homes.catalog                    # dataset rows in the nixfs catalog shape
+inputs.nixhomes.url = "git+https://git.corbet.ch/corbet-nix/nixhomes-corbet-ch.git";
+
+# in a host's configuration
+homes = inputs.nixhomes.lib.homes.layout (import ./homes-values.nix) "server";
 ```
+
+A minimal set of facts (placeholder values):
+
+```nix
+{
+  hosts.server = { pool = "tank"; properties = { acltype = "posixacl"; casesensitivity = "sensitive"; }; };
+  categories.music = { source = "/cold/music"; home = "music"; scope = "common"; };
+  appData.win = { hosts = [ "server" ]; };
+  views.vm = { hidden = [ ".ssh" ".gnupg" ]; };
+  homes = {
+    seat = { hosts = [ "server" ]; scopes.server = [ "common" ]; at.server = "/home"; user = "alice"; };
+    "ci/win" = {
+      hosts = [ "server" ];
+      rights = { owner = "builder"; group = "builder"; mode = "0750"; };
+      dirs.home = { owner = "builder"; group = "builder"; mode = "0750"; };
+    };
+  };
+  consumers = {
+    windows = { hosts = [ "server" ]; kind = "vm"; drives = { home = { home = "seat"; view = "vm"; letter = "h"; }; win = { appData = "win"; letter = "w"; }; }; };
+    windows-ci = { hosts = [ "server" ]; kind = "vm"; drives.home = { home = "ci/win"; dir = "home"; letter = "h"; }; };
+  };
+}
+```
+
+What the host then reads:
+
+```nix
+homes.errors                        # [ ] when the facts are consistent
+homes.homes.seat.path               # "/tank/homes/seat"
+homes.homes.seat.categories         # the categories delivered into ~/<leaf>
+homes.drives.windows.win.path       # "/tank/apps/data/win"
+homes.drives.windows-ci.home.path   # "/tank/homes/ci/win/home"
+homes.catalog                       # dataset rows (name -> { properties }) for a dataset plane
+homes.rights                        # owner, group and mode of every declared top directory
+```
+
+A complete placeholder set with two hosts is [`examples/values.nix`](examples/values.nix).
 
 ## The model
 
@@ -28,7 +75,7 @@ directory beside its disk.
 ## Facts
 
 The full field list is in the header of [`lib/homes.nix`](lib/homes.nix); a complete placeholder set is
-[`examples/homes/values.nix`](examples/values.nix).
+[`examples/values.nix`](examples/values.nix).
 
 | Field | Meaning |
 |---|---|
